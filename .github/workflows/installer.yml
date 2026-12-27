@@ -14,8 +14,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
 
@@ -51,4 +51,12 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME $env:SETUP --title "Windows System Monitor $env:GITHUB_REF_NAME" --generate-notes
+        run: |
+          # The release exists already when the tag was made on GitHub's release page.
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE) {
+            gh release create $env:GITHUB_REF_NAME $env:SETUP --title "Windows System Monitor $env:GITHUB_REF_NAME" --generate-notes
+          } else {
+            gh release upload $env:GITHUB_REF_NAME $env:SETUP --clobber
+          }
+          exit $LASTEXITCODE
