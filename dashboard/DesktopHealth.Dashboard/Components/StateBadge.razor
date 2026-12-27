@@ -1,0 +1,39 @@
+<span class="state state-@State.ToString().ToLowerInvariant() @(Large ? "state-large" : "")">
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+        @switch (State)
+        {
+            case HealthState.Normal:
+                <circle cx="8" cy="8" r="7.5" /><path d="M4.8 8.3l2.2 2.2 4.3-4.7" />
+                break;
+            case HealthState.Drifting:
+                <path class="shape" d="M8 1.2 15.3 14.5H.7Z" /><path d="M8 6v4M8 12.2v.1" />
+                break;
+            case HealthState.Degraded:
+                <path class="shape" d="M5 .7h6L15.3 5v6L11 15.3H5L.7 11V5Z" /><path d="M8 4.3v4.4M8 11.5v.1" />
+                break;
+            default:
+                <circle cx="8" cy="8" r="7.5" /><path d="M5 8h6" />
+                break;
+        }
+    </svg>
+    <span>@Text</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public HealthState State { get; set; }
+    [Parameter] public bool Large { get; set; }
+
+    private string Text => (State, Large) switch
+    {
+        (HealthState.Normal, true) => "Running normally",
+        (HealthState.Drifting, true) => "Starting to drift from normal",
+        (HealthState.Degraded, true) => "Performance is degraded",
+        (HealthState.Learning, true) => "Nothing looks wrong",
+        (HealthState.NoData, true) => "No current readings",
+        (HealthState.Normal, _) => "Normal",
+        (HealthState.Drifting, _) => "Drifting",
+        (HealthState.Degraded, _) => "Degraded",
+        (HealthState.Learning, _) => "Learning",
+        _ => "No data"
+    };
+}

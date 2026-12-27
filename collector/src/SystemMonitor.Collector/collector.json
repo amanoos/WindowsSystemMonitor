@@ -1,0 +1,15 @@
+{
+  // Every value is a starting guess. Remove a line to use the built-in default.
+  "IntervalSeconds": 10,
+  "RetentionDays": 35,
+
+  // A normal range is usable after this much data, and stops moving after FreezeDays.
+  "MinSamples": 720,
+  "MinDays": 3,
+  "FreezeDays": 7,
+
+  // Program names without .exe. Add the ones you really use.
+  "BuildProcesses": [ "dotnet", "MSBuild", "VBCSCompiler", "csc", "node", "esbuild", "cl", "link", "cargo", "rustc", "claude" ],
+  "RipProcesses": [ "FlacRipper" ],
+  "VideoProcesses": [ "vlc", "mpc-hc64", "mpc-be64", "mpv", "PotPlayerMini64", "Video.UI" ]
+}

@@ -1,0 +1,54 @@
+name: Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test
+        run: |
+          dotnet test collector/tests/SystemMonitor.Baseline.Tests
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet test alerts/tests/PerfAlerts.Tests
+
+      - name: Install Inno Setup if it is missing
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+
+      - name: Build the installer
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '1.0.0' }
+          ./installer/build.ps1 -Version $version
+          "SETUP=$((Get-Item artifacts/WindowsSystemMonitor-Setup-*.exe).FullName)" >> $env:GITHUB_ENV
+
+      - name: Install, upgrade and uninstall it
+        shell: powershell
+        run: ./installer/smoke-test.ps1 -Setup $env:SETUP
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer
+          path: |
+            artifacts/*.exe
+            artifacts/logs
+
+      - name: Attach it to a release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME $env:SETUP --title "Windows System Monitor $env:GITHUB_REF_NAME" --generate-notes

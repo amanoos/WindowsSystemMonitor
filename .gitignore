@@ -424,3 +424,12 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Recorded readings and logs stay on the PC they came from.
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Installer output
+/artifacts/

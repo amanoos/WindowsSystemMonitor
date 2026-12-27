@@ -1,0 +1,108 @@
+@* One sheet of glass per part of the PC: a large number with its chart, and the other readings below it. *@
+<section class="panel glass @StateClass(Worst)" style="--hue:var(--hue-@Hue);--order:@Order">
+    <h2>
+        <span class="icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                @switch (Name)
+                {
+                    case "Processor":
+                        <rect x="6" y="6" width="12" height="12" rx="2.5" /><path d="M10 10h4v4h-4zM9 2.5v3M15 2.5v3M9 18.5v3M15 18.5v3M2.5 9h3M2.5 15h3M18.5 9h3M18.5 15h3" />
+                        break;
+                    case "Memory":
+                        <path d="M2.5 7h19v9h-19zM6.5 10v3M10.5 10v3M14.5 10v3M18 10v3M5 16v2.5M9 16v2.5M15 16v2.5M19 16v2.5" />
+                        break;
+                    case "Graphics":
+                        <rect x="4" y="6" width="18" height="11" rx="2" /><circle cx="13" cy="11.5" r="3" /><path d="M2 4v16M7 17v2.5h6" />
+                        break;
+                    case var _ when Name.StartsWith("Drive"):
+                        <rect x="3" y="13" width="18" height="7" rx="2" /><path d="M3.5 14 6 5.5Q6.3 4 8 4h8q1.7 0 2 1.5L20.5 14M16.5 16.5h.1M13 16.5h.1" />
+                        break;
+                    default:
+                        <path d="M3 13h4l3-8 4 14 3-6h4" />
+                        break;
+                }
+            </svg>
+        </span>
+        @Name
+        @if (Charted != Lead)
+        {
+            <span class="charted" title="@Charted.Explanation">@Charted.Definition.ShortName @Value(Charted)</span>
+        }
+    </h2>
+
+    <div class="lead">
+        <div title="@Lead.Explanation">
+            <p class="lead-value">@Value(Lead)</p>
+            <p>@LeadCaption</p>
+        </div>
+        <TrendChart @key="To - From" Series="Charted.Series" From="From" To="To" Step="Step" ShowLatest="true" />
+    </div>
+
+    @if (Worst is not null)
+    {
+        <p class="deviation"><StateBadge State="Worst.State" /><span>@Worst.Definition.ShortName: @LowerFirst(Worst.Explanation)</span></p>
+    }
+
+    @if (Rest.Count > 0)
+    {
+        <ul>
+            @foreach (var metric in Rest)
+            {
+                <li @key="metric.Definition" class="@StateClass(IsOutside(metric) ? metric : null)">
+                    <h3 title="@metric.Definition.Name">@metric.Definition.ShortName</h3>
+                    <p title="@metric.Explanation">@Value(metric) @if (metric.ShortDeviation.Length > 0) {<small>@metric.ShortDeviation</small>}</p>
+                    <TrendChart @key="To - From" Series="metric.Series" From="From" To="To" Step="Step" />
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    /// <summary>The number people look for first in each group.</summary>
+    private static readonly string[] LeadIds = ["cpu.usage", "memory.used", "gpu.usage", "disk.free_mb"];
+
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<MetricHealth> Metrics { get; set; } = [];
+    [Parameter, EditorRequired] public int Order { get; set; }
+    [Parameter, EditorRequired] public DateTimeOffset From { get; set; }
+    [Parameter, EditorRequired] public DateTimeOffset To { get; set; }
+    [Parameter, EditorRequired] public TimeSpan Step { get; set; }
+
+    private int Hue => Order % 6 + 1;
+
+    private MetricHealth Lead => Metrics.FirstOrDefault(m => LeadIds.Contains(m.Definition.Id)) ?? Metrics[0];
+
+    /// <summary>Free space is a flat line for hours, so a drive's large chart shows how busy it is instead.</summary>
+    private MetricHealth Charted => Lead.Definition.Id == "disk.free_mb"
+        ? Metrics.FirstOrDefault(m => m.Definition.Id == "disk.active") ?? Lead
+        : Lead;
+
+    private List<MetricHealth> Rest => Metrics.Where(m => m != Lead && m != Charted).ToList();
+
+    private MetricHealth? Worst => Metrics.Where(IsOutside).OrderByDescending(m => m.State).ThenByDescending(m => m.Severity).FirstOrDefault();
+
+    private string LeadCaption
+    {
+        get
+        {
+            var caption = Lead.Definition.Id switch
+            {
+                "disk.free_mb" => "free",
+                "cpu.usage" or "memory.used" or "gpu.usage" => "in use",
+                _ => Lead.Definition.ShortName
+            };
+            return Lead.Series.CurrentRange is { } range
+                ? $"{caption}, {LowerFirst(Lead.Definition.FormatRange(range))}"
+                : caption;
+        }
+    }
+
+    private static bool IsOutside(MetricHealth metric) => metric.State is HealthState.Drifting or HealthState.Degraded;
+
+    private static string StateClass(MetricHealth? metric) => metric is null ? "" : $"is-{metric.State.ToString().ToLowerInvariant()}";
+
+    private static string LowerFirst(string text) => char.ToLowerInvariant(text[0]) + text[1..];
+
+    private static string Value(MetricHealth metric) => metric.Recent is { } value ? metric.Definition.Format(value) : "–";
+}

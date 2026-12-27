@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The installed copy runs without a console window. -->
+    <OutputType Condition="'$(NoConsole)' == 'true'">WinExe</OutputType>
+    <!-- The Windows version in the name gives access to the notification API without extra packages. -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PerfAlerts.Data/PerfAlerts.Data.csproj" />
+  </ItemGroup>
+</Project>

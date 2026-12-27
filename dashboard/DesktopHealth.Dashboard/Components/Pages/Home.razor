@@ -1,0 +1,199 @@
+@page "/"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject IMetricSource Source
+@inject HealthEvaluator Evaluator
+@inject ILogger<Home> Logger
+@inject Microsoft.Extensions.Options.IOptions<HealthOptions> Options
+
+<PageTitle>Desktop health</PageTitle>
+
+<main>
+    @if (_sample is not null)
+    {
+        <div class="sample-notice glass">
+            <p><strong>Sample data.</strong> These readings are made up. Start the collector and reload to see your own PC.</p>
+            <label>
+                Show
+                <select value="@_sample.Scenario" @onchange="ChangeScenario">
+                    <option value="@SampleScenario.Healthy">everything normal</option>
+                    <option value="@SampleScenario.SlowingDisk">a disk starting to slow</option>
+                    <option value="@SampleScenario.OverheatingBuild">a build overheating the CPU</option>
+                </select>
+            </label>
+        </div>
+    }
+
+    @if (_error is not null)
+    {
+        <p class="error glass" role="alert">Could not read the collector's data: @_error Trying again every @RefreshInterval.TotalSeconds seconds.</p>
+    }
+
+    @if (_snapshot is not null && _health is not null)
+    {
+        <header class="verdict glass">
+            <div aria-live="polite">
+                <h1><StateBadge State="_health.State" Large="true" /></h1>
+                <p>@Context</p>
+            </div>
+            <div class="periods" role="group" aria-label="Period shown">
+                @foreach (var (label, window) in Windows)
+                {
+                    <button type="button" aria-pressed="@(window == _window ? "true" : "false")" @onclick="() => ChangeWindowAsync(window)">@label</button>
+                }
+            </div>
+        </header>
+
+        <div class="panels">
+            @foreach (var (group, order) in Groups.Select((g, i) => (g, i)))
+            {
+                <GroupPanel @key="group.Key" Name="@group.Key" Metrics="group.ToList()" Order="order"
+                            From="_snapshot.TakenAt - _window" To="_snapshot.TakenAt" Step="_snapshot.TrendStep" />
+            }
+        </div>
+
+        <details>
+            <summary class="glass"><span>All readings as a table</span> <small>Charts: dashed line = edge of the normal range</small></summary>
+            <table class="glass">
+                <thead>
+                    <tr><th>Measurement</th><th class="number">Now</th><th>Normal range</th><th>Compared with normal</th><th>State</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var metric in _health.Metrics)
+                    {
+                        <tr>
+                            <td>@metric.Definition.Name</td>
+                            <td class="number">@(metric.Recent is { } value ? metric.Definition.Format(value) : "–")</td>
+                            <td>@(metric.Series.CurrentRange is { } range ? metric.Definition.FormatRange(range) : "Still being learned")</td>
+                            <td>@metric.Explanation</td>
+                            <td><StateBadge State="metric.State" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+</main>
+
+@code {
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(10);
+    private static readonly (string Label, TimeSpan Window)[] Windows =
+        [("15 minutes", TimeSpan.FromMinutes(15)), ("1 hour", TimeSpan.FromHours(1)), ("24 hours", TimeSpan.FromHours(24))];
+    private static readonly string[] GroupOrder = ["Processor", "Memory", "Graphics"];
+    private static readonly string[] DiskOrder =
+        ["disk.active", "disk.queue", "disk.read_latency", "disk.write_latency", "disk.free_mb"];
+
+    private readonly CancellationTokenSource _stopping = new();
+    private TimeSpan _window = TimeSpan.FromHours(1);
+    private SystemSnapshot? _snapshot;
+    private SystemHealth? _health;
+    private SampleMetricSource? _sample;
+    private string? _error;
+
+    private IEnumerable<IGrouping<string, MetricHealth>> Groups => _health!.Metrics
+        .OrderBy(m => Array.IndexOf(DiskOrder, m.Definition.Id)) // the same order under every drive
+        .GroupBy(m => m.Definition.Group)
+        .OrderBy(g => Array.IndexOf(GroupOrder, g.Key) is >= 0 and var i ? i : g.Key == "Other" ? int.MaxValue : GroupOrder.Length)
+        .ThenBy(g => g.Key);
+
+    private string Context
+    {
+        get
+        {
+            if (_health!.IsStale)
+                return _snapshot!.LatestReadingAt is { } last
+                    ? $"The last reading was {last.ToLocalTime():ddd h:mm tt}. The collector may have stopped, or the PC was asleep."
+                    : "The collector has not recorded anything yet.";
+
+            if (_health.State == HealthState.Learning)
+            {
+                var learning = _health.Metrics.Count(m => m.State == HealthState.Learning);
+                return $"Still learning what is normal for {learning} of {_health.Metrics.Count} measurements, which takes a few days of use. Updated {_snapshot!.TakenAt.ToLocalTime():h:mm:ss tt}.";
+            }
+
+            var compared = _snapshot!.Activity is null or "general" or "idle"
+                ? $"Compared with normal for {(_snapshot.Activity == "idle" ? "an idle PC" : "general use")}"
+                : $"Compared with normal for {_snapshot.Activity}";
+            var unknown = _health.Metrics.Count(m => m.State is HealthState.NoData or HealthState.Learning);
+            var missing = unknown > 0 && _health.State >= HealthState.Normal
+                ? $" {unknown} of {_health.Metrics.Count} measurements can't be judged yet."
+                : "";
+            var outside = _health.Deviating.Count();
+            if (outside > 0)
+                compared = $"{outside} of {_health.Metrics.Count} measurements {(outside == 1 ? "is" : "are")} outside normal. {compared}";
+            return $"{compared}, judged on the median of the last {Options.Value.RecentPeriod.TotalMinutes:0.#} minutes. Updated {_snapshot.TakenAt.ToLocalTime():h:mm:ss tt}.{missing}";
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _sample = Source as SampleMetricSource;
+        await LoadAsync();
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+            _ = RefreshUntilClosedAsync();
+    }
+
+    private async Task RefreshUntilClosedAsync()
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(RefreshInterval);
+            while (await timer.WaitForNextTickAsync(_stopping.Token))
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page was closed.
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        var window = _window;
+        try
+        {
+            var snapshot = await Source.GetSnapshotAsync(window, _stopping.Token);
+            if (window != _window)
+                return; // another period was picked while this one loaded
+            _snapshot = snapshot;
+            _health = Evaluator.Evaluate(snapshot);
+            _error = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogError(ex, "Reading metrics failed");
+            _error = ex.Message;
+            // Old readings must not pass for current ones.
+            _snapshot = null;
+            _health = null;
+        }
+    }
+
+    private Task ChangeWindowAsync(TimeSpan window)
+    {
+        _window = window;
+        return LoadAsync();
+    }
+
+    private Task ChangeScenario(ChangeEventArgs e)
+    {
+        _sample!.Scenario = Enum.Parse<SampleScenario>((string)e.Value!);
+        return LoadAsync();
+    }
+
+    public void Dispose()
+    {
+        _stopping.Cancel();
+        _stopping.Dispose();
+    }
+}

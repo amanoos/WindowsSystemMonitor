@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PerfAlerts.App/PerfAlerts.App.csproj" />
+    <Project Path="src/PerfAlerts.Core/PerfAlerts.Core.csproj" />
+    <Project Path="src/PerfAlerts.Data/PerfAlerts.Data.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PerfAlerts.Tests/PerfAlerts.Tests.csproj" />
+  </Folder>
+</Solution>

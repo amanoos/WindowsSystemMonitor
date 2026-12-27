@@ -1,0 +1,218 @@
+@using System.Globalization
+
+@* The SVG stretches to the tile, so all text and round markers are HTML placed by percentage. *@
+<div class="plot" tabindex="0" role="img" aria-label="@Summary"
+     @onkeydown="MoveSelection" @onpointerleave="ClearSelection" @onblur="ClearSelection">
+    <svg viewBox="0 0 @Width @Height" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+            <clipPath id="@_clipId">
+                @foreach (var span in _rangeSpans)
+                {
+                    @if (Series.Definition.BadWhen == BadDirection.High)
+                    {
+                        <rect x="@N(span.X)" y="0" width="@N(span.Width)" height="@N(Y(span.Range.High))" />
+                    }
+                    else
+                    {
+                        <rect x="@N(span.X)" y="@N(Y(span.Range.Low))" width="@N(span.Width)" height="@N(Height - Y(span.Range.Low))" />
+                    }
+                }
+            </clipPath>
+        </defs>
+        @foreach (var span in _rangeSpans)
+        {
+            var edge = N(Y(Series.Definition.BadWhen == BadDirection.Low ? span.Range.Low : span.Range.High));
+            <rect class="range" x="@N(span.X)" y="@N(Y(span.Range.High))" width="@N(span.Width)"
+                  height="@N(Math.Max(1, Y(span.Range.Low) - Y(span.Range.High)))" />
+            <line class="range-edge" x1="@N(span.X)" x2="@N(span.X + span.Width)" y1="@edge" y2="@edge" />
+        }
+        <path class="area" d="@_areaPath" />
+        <path class="line" d="@_linePath" />
+        <path class="line outside" d="@_outsidePath" clip-path="url(#@_clipId)" />
+    </svg>
+
+    @if (Series.Trend.Count == 0)
+    {
+        <span class="no-readings">No readings</span>
+    }
+    else if (ShowLatest && To - Series.Trend[^1].At <= Step * 2.5)
+    {
+        // A new key on every refresh replays the pulse, so it shows that a new reading has arrived.
+        <span class="latest" @key="To" style="left:@Percent(X(Series.Trend[^1].At) / Width);top:@Percent(Y(Series.Trend[^1].Value) / Height)"></span>
+    }
+
+    @for (var i = 0; i < Series.Trend.Count; i++)
+    {
+        var index = i;
+        var (left, right) = HitArea(index);
+        <span class="hit" style="left:@Percent(left);width:@Percent(right - left)" @onpointerenter="() => _selected = index"></span>
+    }
+
+    @if (Selected is { } reading)
+    {
+        var x = X(reading.At) / Width;
+        <span class="crosshair" style="left:@Percent(x)"></span>
+        <span class="marker" style="left:@Percent(x);top:@Percent(Y(reading.Value) / Height)"></span>
+        <div class="tooltip">
+            <strong>@Series.Definition.Format(reading.Value)</strong>
+            <span>@RangeText(reading.Range)</span>
+            <span>@reading.At.ToLocalTime().ToString("ddd h:mm tt"), @reading.Activity</span>
+        </div>
+    }
+</div>
+
+@code {
+    private const double Width = 1000;
+    private const double Height = 200;
+
+    private readonly string _clipId = "outside-" + Guid.NewGuid().ToString("N");
+    private double _min, _max;
+    private string _linePath = "";
+    private string _areaPath = "";
+    private string _outsidePath = "";
+    private List<(double X, double Width, NormalRange Range)> _rangeSpans = [];
+    private int? _selected;
+
+    [Parameter, EditorRequired] public MetricSeries Series { get; set; } = default!;
+    [Parameter, EditorRequired] public DateTimeOffset From { get; set; }
+    [Parameter, EditorRequired] public DateTimeOffset To { get; set; }
+    [Parameter, EditorRequired] public TimeSpan Step { get; set; }
+    [Parameter] public bool ShowLatest { get; set; }
+
+    private MetricReading? Selected =>
+        _selected is { } i && i < Series.Trend.Count ? Series.Trend[i] : null;
+
+    private string Summary => Series.Trend.Count == 0
+        ? $"{Series.Definition.Name}: no readings in this period"
+        : $"{Series.Definition.Name}, latest {Series.Definition.Format(Series.Trend[^1].Value)}. {RangeText(Series.CurrentRange)}. Use the arrow keys to step through readings.";
+
+    protected override void OnParametersSet()
+    {
+        SetScale();
+        _linePath = BuildLinePath(breakAtRangeChange: false);
+        _areaPath = BuildLinePath(breakAtRangeChange: false, closed: true);
+        // The jump from one activity's range to the next is not a deviation, so it is never drawn as one.
+        _outsidePath = BuildLinePath(breakAtRangeChange: true);
+        _rangeSpans = BuildRangeSpans();
+    }
+
+    private string RangeText(NormalRange? range) => range is null
+        ? "Normal range still being learned"
+        : Series.Definition.FormatRange(range);
+
+    private void SetScale()
+    {
+        // Free space has no upper bound to its normal range that is worth showing.
+        var isCapacity = Series.Definition.Id == "disk.free_mb";
+        var shown = Series.Trend.Select(r => r.Value)
+            .Concat(Series.Trend.Where(r => r.Range is not null)
+                .SelectMany(r => isCapacity ? new[] { r.Range!.Low } : [r.Range!.Low, r.Range.High]))
+            .DefaultIfEmpty(0).ToList();
+        var (low, high) = (shown.Min(), shown.Max());
+
+        // Temperatures have no meaningful zero, so they fit the data. Everything else starts at zero.
+        if (Series.Definition.Unit != "C")
+            low = 0;
+
+        // A small wiggle in a quiet measurement must not fill the tile and look like a problem.
+        var smallestSpan = Series.Definition.Unit switch { "%" => 20, "C" => 20, "MB" => 1024, _ => 1 };
+        var span = Math.Max((high - low) * 1.15, smallestSpan);
+        (_min, _max) = low == 0 ? (0, span) : ((low + high - span) / 2, (low + high + span) / 2);
+    }
+
+    private double X(DateTimeOffset at) => Math.Clamp((at - From) / (To - From), 0, 1) * Width;
+
+    private double Y(double value) => Height - Math.Clamp((value - _min) / (_max - _min), 0, 1) * Height;
+
+    /// <summary>Breaks the line where readings are missing: the PC slept or the metric was not available.</summary>
+    private bool IsGap(DateTimeOffset previous, DateTimeOffset next) =>
+        next - previous > TimeSpan.FromTicks(Math.Max((Step * 2.5).Ticks, TimeSpan.FromMinutes(1).Ticks));
+
+    /// <summary>A smooth curve through every reading that never goes past one, so it shows no peak that was not
+    /// measured. Closed, it runs along the bottom to make the filled area.</summary>
+    private string BuildLinePath(bool breakAtRangeChange, bool closed = false)
+    {
+        var path = new System.Text.StringBuilder();
+        var (startX, previousX, previousY) = (0d, 0d, 0d);
+        for (var i = 0; i < Series.Trend.Count; i++)
+        {
+            var reading = Series.Trend[i];
+            var (x, y) = (X(reading.At), Y(reading.Value));
+            var startsNew = i == 0 || IsGap(Series.Trend[i - 1].At, reading.At)
+                || breakAtRangeChange && Series.Trend[i - 1].Range != reading.Range;
+            if (startsNew)
+            {
+                if (i > 0)
+                    Close();
+                path.Append(CultureInfo.InvariantCulture, $"M{N(x)} {N(y)}h0"); // a lone reading still shows as a dot
+                startX = x;
+            }
+            else
+            {
+                var middle = N((previousX + x) / 2);
+                path.Append(CultureInfo.InvariantCulture, $"C{middle} {N(previousY)} {middle} {N(y)} {N(x)} {N(y)}");
+            }
+            (previousX, previousY) = (x, y);
+        }
+        if (path.Length > 0)
+            Close();
+        return path.ToString();
+
+        void Close()
+        {
+            if (closed)
+                path.Append(CultureInfo.InvariantCulture, $"V{N(Height)}H{N(startX)}Z");
+        }
+    }
+
+    /// <summary>The normal range steps when the activity changes, because each activity has its own.</summary>
+    private List<(double, double, NormalRange)> BuildRangeSpans()
+    {
+        var spans = new List<(double X, double Width, NormalRange Range)>();
+        for (var i = 0; i < Series.Trend.Count; i++)
+        {
+            if (Series.Trend[i].Range is not { } range)
+                continue;
+            var (left, right) = HitArea(i);
+            var (x, width) = (left * Width, (right - left) * Width);
+            if (spans.Count > 0 && spans[^1].Range == range && Math.Abs(spans[^1].X + spans[^1].Width - x) < 0.01)
+                spans[^1] = (spans[^1].X, x + width - spans[^1].X, range);
+            else
+                spans.Add((x, width, range));
+        }
+        return spans;
+    }
+
+    /// <summary>From halfway to the previous reading to halfway to the next, as shares of the width.</summary>
+    private (double Left, double Right) HitArea(int i)
+    {
+        var at = Series.Trend[i].At;
+        var x = X(at) / Width;
+        var half = Step / (To - From) / 2;
+        var left = i > 0 && !IsGap(Series.Trend[i - 1].At, at) ? (X(Series.Trend[i - 1].At) / Width + x) / 2 : x - half;
+        var right = i < Series.Trend.Count - 1
+            ? IsGap(at, Series.Trend[i + 1].At) ? x + half : (X(Series.Trend[i + 1].At) / Width + x) / 2
+            : x + half;
+        return (Math.Clamp(left, 0, 1), Math.Clamp(right, 0, 1));
+    }
+
+    private void MoveSelection(KeyboardEventArgs e)
+    {
+        var last = Series.Trend.Count - 1;
+        if (last < 0)
+            return;
+        _selected = e.Key switch
+        {
+            "ArrowLeft" => Math.Max(0, (_selected ?? last + 1) - 1),
+            "ArrowRight" => Math.Min(last, (_selected ?? last) + 1),
+            "Escape" => null,
+            _ => _selected
+        };
+    }
+
+    private void ClearSelection() => _selected = null;
+
+    private static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static string Percent(double share) => (share * 100).ToString("0.###", CultureInfo.InvariantCulture) + "%";
+}
