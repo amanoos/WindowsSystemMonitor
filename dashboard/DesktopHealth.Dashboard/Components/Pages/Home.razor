@@ -96,6 +96,9 @@
         .OrderBy(g => Array.IndexOf(GroupOrder, g.Key) is >= 0 and var i ? i : g.Key == "Other" ? int.MaxValue : GroupOrder.Length)
         .ThenBy(g => g.Key);
 
+    private string Updated =>
+        $"Updated {_snapshot!.TakenAt.ToLocalTime():h:mm:ss tt}, refreshes every {RefreshInterval.TotalSeconds} seconds.";
+
     private string Context
     {
         get
@@ -108,7 +111,7 @@
             if (_health.State == HealthState.Learning)
             {
                 var learning = _health.Metrics.Count(m => m.State == HealthState.Learning);
-                return $"Still learning what is normal for {learning} of {_health.Metrics.Count} measurements, which takes a few days of use. Updated {_snapshot!.TakenAt.ToLocalTime():h:mm:ss tt}.";
+                return $"Still learning what is normal for {learning} of {_health.Metrics.Count} measurements, which takes a few days of use. {Updated}";
             }
 
             var compared = _snapshot!.Activity is null or "general" or "idle"
@@ -121,7 +124,7 @@
             var outside = _health.Deviating.Count();
             if (outside > 0)
                 compared = $"{outside} of {_health.Metrics.Count} measurements {(outside == 1 ? "is" : "are")} outside normal. {compared}";
-            return $"{compared}, judged on the median of the last {Options.Value.RecentPeriod.TotalMinutes:0.#} minutes. Updated {_snapshot.TakenAt.ToLocalTime():h:mm:ss tt}.{missing}";
+            return $"{compared}, judged on the median of the last {Options.Value.RecentPeriod.TotalMinutes:0.#} minutes. {Updated}{missing}";
         }
     }
 
