@@ -55,9 +55,16 @@ WaitFor 'collector runs again' 20 { (Ours SystemMonitor.Collector).Count -eq 1 }
 Check 'unticked programs no longer start at sign-in' (-not (RunValue 'WindowsSystemMonitor.Alerts') -and -not (RunValue 'WindowsSystemMonitor.Dashboard'))
 Check 'old alerts and dashboard were ended' ((Ours PerfAlerts.App).Count -eq 0 -and (Ours DesktopHealth.Dashboard).Count -eq 0)
 
+# Uninstall with everything running, because then nothing but our own script ends the programs.
+Install 'install again with everything ticked' 'autostart\collector,autostart\alerts,autostart\dashboard'
+WaitFor 'all three run again' 60 {
+    (Ours SystemMonitor.Collector).Count -eq 1 -and (Ours PerfAlerts.App).Count -eq 1 -and (Page).Length -gt 0 }
+
 $p = Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$logs\uninstall.log`"" -PassThru
 $p.WaitForExit(120000) | Out-Null
 WaitFor 'program folder is gone' 30 { -not (Test-Path $app) }
 Check 'nothing is left running' (-not (Get-Process SystemMonitor.Collector, PerfAlerts.App, DesktopHealth.Dashboard -ErrorAction SilentlyContinue))
-Check 'no sign-in entry is left' (-not (RunValue 'WindowsSystemMonitor'))
+Check 'no sign-in entry is left' (-not (RunValue 'WindowsSystemMonitor') -and
+    -not (RunValue 'WindowsSystemMonitor.Alerts') -and -not (RunValue 'WindowsSystemMonitor.Dashboard'))
+Check 'the installer could end every program itself' (-not (Select-String "$logs\*.log" -Pattern 'Could not end'))
 Check 'recorded readings are kept' (Test-Path "$data\metrics.db")
